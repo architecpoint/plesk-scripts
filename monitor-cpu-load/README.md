@@ -85,8 +85,65 @@ traffic evidence, not proof that there is no attack.
 
 **Command-line options:**
 
-- `--report`: print the current analysis as HTML; no email, no state change
+- `--report`: print the current analysis as HTML; no email or changes to samples/incident state. It still creates a state directory and temporary PID lock, and may write diagnostics.
 - `--update` or `--self-update`: update the script to the latest release
+
+### Isolated live validation
+
+Use an approved AlmaLinux Plesk target with the prerequisites above and Python 3.
+Connect using your configured SSH client (`ssh.exe` from WSL where applicable);
+keep the target and username outside repository files. Upload the modified
+standalone script to a temporary staging location, not the scheduled script's
+path. In a root Bash shell on the target, set `CANDIDATE_SCRIPT` to that uploaded
+file's absolute path, then run:
+
+```bash
+(
+    set -euo pipefail
+    umask 077
+    candidate="${CANDIDATE_SCRIPT:?Set CANDIDATE_SCRIPT to the uploaded script}"
+    work=$(mktemp -d /tmp/plesk-cpu-validation.XXXXXXXX)
+    cleanup() {
+        rm -f -- "${work}/candidate.sh" "${work}/validation.log"
+        if [ -d "${work}/state" ]; then
+            rmdir -- "${work}/state"
+        fi
+        rmdir -- "${work}"
+    }
+    trap 'cleanup' EXIT
+    cp -- "${candidate}" "${work}/candidate.sh"
+    AUTO_UPDATE=false STATE_DIR="${work}/state" LOG_FILE="${work}/validation.log" \
+        bash "${work}/candidate.sh" --report | python3 -c '
+import sys
+report = sys.stdin.read()
+checks = {
+    "complete HTML report": "<html>" in report and "</html>" in report,
+    "CPU and load measurement context": "2-second snapshot" in report and "1-minute load average" in report,
+    "traffic assessment": "Offender traffic:" in report or "attack traffic cannot be assessed" in report,
+    "no fail2ban warnings": "WARNING:" not in report,
+}
+for name, passed in checks.items():
+    print(("PASS: " if passed else "FAIL: ") + name)
+sys.exit(0 if all(checks.values()) else 1)
+'
+    if [ -s "${work}/validation.log" ]; then
+        printf 'FAIL: diagnostics were logged; investigate on the target\n' >&2
+        exit 1
+    fi
+    if [ -n "$(find "${work}/state" -mindepth 1 -print -quit)" ]; then
+        printf 'FAIL: report-only run left samples, a lock, or incident state\n' >&2
+        exit 1
+    fi
+    printf 'PASS: no persistent monitor state\n'
+)
+```
+
+The recipe disables self-update, isolates state and logging, prints only
+pass/fail checks, and removes its temporary files on exit. Keep raw errors and
+live identifiers on the target; share only the check results. Remove the
+uploaded staging copy afterward. This validates live collection and report
+structure, not email delivery or incident transitions; the synthetic tests in
+[CONTRIBUTING.md](../CONTRIBUTING.md#testing) cover report arithmetic and snapshots.
 
 ## Scheduling
 
