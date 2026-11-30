@@ -7,6 +7,10 @@ This project does not follow semantic versioning (it is a script collection, not
 
 ## [Unreleased]
 
+### Fixed
+
+- `monitor-cpu-load.sh`: distinguish offender share of all analyzed traffic from fail2ban coverage of offender requests, explain why an alert is or is not suppressed, and avoid declaring web traffic non-malicious from request counts alone. Clarify the CPU snapshot, load average, and traffic window; preserve the full peak analysis and its configuration context in recovery reports. Alert thresholds are unchanged.
+
 ## v2026.10.11
 
 ### Changed

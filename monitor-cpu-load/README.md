@@ -27,6 +27,26 @@ Linux only (`monitor-cpu-load.sh`), AlmaLinux Plesk servers, root required. No W
 - Read-only: never bans IPs or changes server settings
 - Uses a PID lock and `umask 077` for its state files
 
+CPU is a 2-second snapshot expressed as a percentage of one core: 100% is one
+fully used core, and totals can exceed 100%. The 1-minute load average is a
+different measurement: it includes runnable tasks and tasks in uninterruptible
+sleep, so it is not CPU utilization.
+
+Request counts cover `ANALYSIS_MINUTES` and only the `TOP_SUBSCRIPTIONS`
+highest-CPU subscriptions, listed in CPU order rather than request-count order.
+They are not proportional to CPU: expensive requests or background jobs can
+produce high CPU with few logged requests. The likely cause is a heuristic,
+not proof that traffic is legitimate or malicious.
+
+Reports distinguish **offender share of all analyzed requests** from
+**fail2ban coverage of offender requests**. For example, 100% fail2ban coverage
+of a small offender share does not mean that fail2ban handles the server's load.
+Suppression still requires both `ATTACK_SHARE_PERCENT` and `HANDLED_PERCENT`.
+Offenders are identified by heuristics or current jail membership; their
+requests are not confirmed attacks, and a current ban does not establish that
+requests already in the logs were blocked. No recent requests means insufficient
+traffic evidence, not proof that there is no attack.
+
 ## Usage
 
 ```bash
@@ -42,7 +62,7 @@ Linux only (`monitor-cpu-load.sh`), AlmaLinux Plesk servers, root required. No W
 - `[ALERT]`: sustained load that fail2ban is not handling; the email lists CPU per subscription, the busiest offenders (with the jails holding them) and the likely cause
 - `[NOTICE]`: fail2ban is banning the attack but load stayed high for another full window
 - `[REMINDER]`: the incident is still ongoing (every `REMINDER_HOURS`); it repeats the full analysis
-- `[RESOLVED]`: load is back to normal; the email gives when it alerted and resolved, the peak load and its time, and the cause, CPU per subscription, offenders and processes captured at the peak
+- `[RESOLVED]`: load is back to normal; the email gives when it alerted and resolved, the peak load and its time, and the cause, CPU per subscription, traffic-share assessment, fail2ban warnings, offenders and processes captured at the peak. The rendered peak analysis preserves its original window and thresholds even if configuration later changes. Incidents captured by an older script remain readable, but their unsaved traffic share and analysis window are marked as unavailable.
 
 ## Configuration
 
