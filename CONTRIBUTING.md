@@ -8,7 +8,7 @@ Thanks for helping. Each top-level folder is a standalone script for Plesk serve
 2. Make your change, lint it, and update the docs (see [Documentation](#documentation)).
 3. Open a pull request.
 
-There is no build step and no automated test suite for the data-handling scripts. Test in a staging Plesk environment before merging.
+There is no build step. Automated checks cover the updater and CPU monitor reports, not the other data-handling scripts. Test in a staging Plesk environment before merging.
 
 ## Adding a new script
 
@@ -84,9 +84,11 @@ Every script starts with a header comment:
 Before opening a PR:
 
 1. Lint each changed bash script: `shellcheck path/to/script.sh`
+   For workflow changes, also run `actionlint path/to/workflow.yml`.
 2. Run the CI helpers locally:
    - `.github/scripts/check-self-update.sh`
    - `.github/scripts/test-self-update.sh`
+   - `python3 .github/scripts/test-cpu-monitor.py` (synthetic report tests; Python 3 and standard Bash/Linux tools, no root or Plesk needed)
    - `.github/scripts/check-docs.sh`
 3. Test in a staging or dev Plesk environment and cover the error paths: missing credentials, an empty database list, a missing directory, and concurrent runs (PID lock).
 4. Check that files written on Linux have restrictive permissions (600).
@@ -94,11 +96,12 @@ Before opening a PR:
 
 ## CI
 
-`.github/workflows/ci.yml` runs four jobs:
+`.github/workflows/ci.yml` runs these jobs:
 
 - shellcheck on every `.sh` file
 - `.github/scripts/check-self-update.sh`: every script's self-update block matches `.github/self-update.template.sh`, `SCRIPT_RELATIVE_PATH` equals the file path, and `UPDATE_CHECK_FILE` is unique
 - `.github/scripts/test-self-update.sh`: runs the gated updater against a stubbed `curl` (update, pin, checksum mismatch, no release, bad version)
+- `python3 .github/scripts/test-cpu-monitor.py`: checks CPU report context, suppression thresholds, empty traffic, and current/legacy incident peak snapshots using synthetic data
 - actionlint on the workflows
 
 `.github/workflows/docs.yml` runs `.github/scripts/check-docs.sh` (also on markdown-only changes): relative links resolve, every script folder has a `README.md`, and every env var in a script's header "Environment Variables" block appears in backticks in that README.

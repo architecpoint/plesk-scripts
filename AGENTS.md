@@ -45,7 +45,7 @@ Most Linux scripts support `AUTO_UPDATE=true` and manual `--update`/`--self-upda
 
 Write and change files with the edit/create tools; use bash only to run programs.
 
-No automated test suite for the data-handling scripts. Lint every changed bash script with `shellcheck path/to/script.sh`, and run the checks in `CONTRIBUTING.md` → **Testing** before opening a PR.
+For linting, automated updater and CPU report checks, and required Plesk validation, follow [CONTRIBUTING.md → Testing](CONTRIBUTING.md#testing) before opening a PR.
 
 ## Key Patterns and Conventions
 
@@ -70,7 +70,7 @@ A new script | Root `README.md` Scripts table
 
 ## CI and Releases
 
-CI runs shellcheck, the self-update drift check, the self-update test and actionlint; run the first three and `.github/scripts/check-docs.sh` locally. Never tag releases by hand — merging the auto-opened "Release vYYYY.MM.DD" PR does it. Details are in `CONTRIBUTING.md` → **CI** and **Releases**.
+For workflow jobs and releases, see [CONTRIBUTING.md → CI](CONTRIBUTING.md#ci) and [Releases](CONTRIBUTING.md#releases). Never tag releases by hand — merging the auto-opened "Release vYYYY.MM.DD" PR does it.
 
 ## Adding a New Script
 
