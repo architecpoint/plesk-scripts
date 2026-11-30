@@ -11,6 +11,7 @@
 #   - Suppresses the alert when banned offenders account for most of the attack traffic (fail2ban is
 #     handling it), and escalates with a lower-urgency notice if load is still high a full window later
 #   - Labels the likely cause: attack-like traffic, web application, database or other process
+#   - Reports offender share separately from current fail2ban coverage, and explains CPU/traffic time windows
 #   - ALERT on entering an incident, periodic REMINDER, RESOLVED on recovery, with an alert cooldown
 #   - Incident log for later review; read-only, never bans or changes anything
 #   - PID locking prevents concurrent runs
@@ -597,7 +598,7 @@ analyze_offenders() {
         fi
     else
         case "${top_comm}" in
-            php*|lsphp*|httpd*|nginx*|apache*) CAUSE="Web application load; the traffic does not look like an attack" ;;
+            php*|lsphp*|httpd*|nginx*|apache*) CAUSE="Web application CPU is dominant; an attack is not established by the analyzed requests" ;;
             mysqld*|mariadbd*|mariadb*) CAUSE="Database server load" ;;
             "") CAUSE="Unknown" ;;
             *) CAUSE="Non-web process: ${top_comm}" ;;
@@ -628,36 +629,64 @@ html_table() {
     printf '</table>\n'
 }
 
+print_traffic_summary() {
+    if [ -n "${F2B_WARNING}" ]; then
+        printf '<p style="color:#b00;font-weight:bold;">WARNING: %s</p>\n' "$(html_escape "${F2B_WARNING}")"
+    fi
+    if [ "${WEB_TOTAL}" -eq 0 ]; then
+        printf '<p><b>Traffic assessment:</b> No recent requests found in the analyzed logs; attack traffic cannot be assessed. Alert suppression requires traffic evidence.</p>\n'
+        return 0
+    fi
+
+    printf '<p><b>Offender traffic:</b> %s of %s analyzed requests (%s%%); attack-like threshold %s%%.<br>\n' \
+        "${ATTACK_TOTAL}" "${WEB_TOTAL}" "${ATTACK_SHARE}" "${ATTACK_SHARE_PERCENT}"
+    if [ "${ATTACK_TOTAL}" -gt 0 ]; then
+        printf '<b>fail2ban coverage:</b> currently banned offenders account for %s%% of offender requests (%s of %s); handling threshold %s%%.<br>\n' \
+            "${HANDLED_PCT}" "${BANNED_TOTAL}" "${ATTACK_TOTAL}" "${HANDLED_PERCENT}"
+    else
+        printf '<b>fail2ban coverage:</b> not applicable; no offenders found.<br>\n'
+    fi
+    if [ "${ATTACK_SHARE}" -lt "${ATTACK_SHARE_PERCENT}" ]; then
+        printf 'Offender share is below the attack-like threshold; fail2ban coverage alone does not suppress this alert.'
+    elif [ "${HANDLED}" = "true" ]; then
+        printf 'Both traffic thresholds are met; initial alerts are suppressed, with a notice if load persists.'
+    else
+        printf 'Traffic is attack-like, but fail2ban coverage is below the handling threshold; this alert is not suppressed.'
+    fi
+    printf '</p>\n<p>Offenders are identified by request heuristics or current jail membership, not confirmed attacks. Current bans do not prove these historical requests were blocked.</p>\n'
+}
+
 # Args: heading for the top of the email
 build_html_report() {
     local heading="$1"
     printf '<html><body style="font-family:sans-serif;font-size:14px;">\n'
     printf '<h2>%s</h2>\n' "$(html_escape "${heading}")"
-    printf '<p><b>Server:</b> %s<br><b>Load now:</b> %s (threshold %s = %s x %s cores)<br>' \
+    printf '<p><b>Server:</b> %s<br><b>Load now (1-minute load average):</b> %s (threshold %s = %s x %s cores)<br>' \
         "$(html_escape "${HOSTNAME_SHORT}")" "${LOAD_NOW}" "${THRESHOLD}" "${LOAD_THRESHOLD_FACTOR}" "${CORES}"
     if [ "${REPORT_ONLY}" != "true" ]; then
         printf '<b>Samples above threshold:</b> %s%% of the last %s minutes<br>' "${SAMPLE_PCT}" "${WINDOW_MINUTES}"
     fi
     printf '<b>Likely cause:</b> %s</p>\n' "$(html_escape "${CAUSE}")"
-    if [ -n "${F2B_WARNING}" ]; then
-        printf '<p style="color:#b00;font-weight:bold;">WARNING: %s</p>\n' "$(html_escape "${F2B_WARNING}")"
-    fi
-    printf '<p><b>fail2ban:</b> banned offenders account for %s%% of attack traffic (%s of %s requests); handling threshold %s%%.</p>\n' \
-        "${HANDLED_PCT}" "${BANNED_TOTAL}" "${ATTACK_TOTAL}" "${HANDLED_PERCENT}"
-
+    print_traffic_summary
     print_analysis_tables "${WORK}"
     printf '</body></html>\n'
 }
 
-# Args: directory holding sub_cpu, sub_requests, offenders and proc_comm_cpu
+# Args: analysis directory, optional traffic window (empty for legacy snapshots)
 print_analysis_tables() {
-    local dir="$1"
+    local dir="$1" analysis_minutes="${2-${ANALYSIS_MINUTES}}"
+    printf '<p>CPU is a 2-second snapshot, not an average over the traffic window; 100%% means one fully used core, so multi-core totals can exceed 100%%. Load average counts runnable and uninterruptible tasks, not CPU utilization.</p>\n'
     printf '<h3>CPU by subscription (%% of one core)</h3>\n'
     head -n 10 "${dir}/sub_cpu" | awk '{ printf "%s\t%s\t%s\n", $1, $2, ($3 == 1) ? "subscription" : "system user" }' \
         | html_table "Subscription / user" "CPU %" "Type"
 
     if [ -s "${dir}/sub_requests" ]; then
-        printf '<h3>Web requests in the last %s minutes (busiest subscriptions)</h3>\n' "${ANALYSIS_MINUTES}"
+        if [ -n "${analysis_minutes}" ]; then
+            printf '<h3>Web requests in the last %s minutes (highest-CPU subscriptions)</h3>\n' "${analysis_minutes}"
+        else
+            printf '<h3>Web requests (analysis window not saved; highest-CPU subscriptions)</h3>\n'
+        fi
+        printf '<p>Only the selected subscriptions are analyzed, in CPU order, not request-count order. Request counts do not measure CPU cost: a few expensive requests or background jobs can use more CPU than many cheap requests.</p>\n'
         html_table "Subscription" "Requests" < "${dir}/sub_requests"
     fi
 
@@ -676,22 +705,21 @@ update_incident_peak() {
     if ! awk -v now="${LOAD_NOW}" -v peak="${INCIDENT_PEAK_LOAD}" 'BEGIN { exit !(now + 0 > peak + 0) }'; then
         return 0
     fi
-    local file
     INCIDENT_PEAK_LOAD="${LOAD_NOW}"
     INCIDENT_PEAK_TS=$(date +%s)
     mkdir -p "${PEAK_DIR}"
-    for file in sub_cpu sub_requests offenders proc_comm_cpu; do
-        cp -f "${WORK}/${file}" "${PEAK_DIR}/${file}" 2>/dev/null || : > "${PEAK_DIR}/${file}"
-    done
     printf '%s\n' "${CAUSE}" > "${PEAK_DIR}/cause"
-    printf '%s\t%s\t%s\n' "${HANDLED_PCT}" "${BANNED_TOTAL}" "${ATTACK_TOTAL}" > "${PEAK_DIR}/f2b"
+    {
+        print_traffic_summary
+        print_analysis_tables "${WORK}"
+    } > "${PEAK_DIR}/analysis.html"
 }
 
 # Args: incident duration in minutes
 build_resolved_report() {
     local minutes="$1" peak_cause="" pct banned total
     printf '<html><body style="font-family:sans-serif;font-size:14px;">\n<h2>CPU load back to normal</h2>\n'
-    printf '<p><b>Server:</b> %s<br><b>Load now:</b> %s (threshold %s = %s x %s cores)<br>' \
+    printf '<p><b>Server:</b> %s<br><b>Load now (1-minute load average):</b> %s (threshold %s = %s x %s cores)<br>' \
         "$(html_escape "${HOSTNAME_SHORT}")" "${LOAD_NOW}" "${THRESHOLD}" "${LOAD_THRESHOLD_FACTOR}" "${CORES}"
     printf '<b>Alerted at:</b> %s<br><b>Resolved at:</b> %s (about %s minutes later)<br>' \
         "$(date -d "@${INCIDENT_START}" '+%Y-%m-%d %H:%M %Z')" "$(date '+%Y-%m-%d %H:%M %Z')" "${minutes}"
@@ -703,12 +731,15 @@ build_resolved_report() {
         printf '<b>Cause at peak:</b> %s' "$(html_escape "${peak_cause}")"
     fi
     printf '</p>\n'
-    if [ -r "${PEAK_DIR}/f2b" ]; then
+    if [ -r "${PEAK_DIR}/analysis.html" ]; then
+        printf '<h3>At the peak</h3>\n'
+        cat "${PEAK_DIR}/analysis.html"
+    elif [ -r "${PEAK_DIR}/f2b" ]; then
         IFS=$'\t' read -r pct banned total < "${PEAK_DIR}/f2b" || true
-        printf '<p><b>fail2ban at peak:</b> banned offenders accounted for %s%% of attack traffic (%s of %s requests).</p>\n' \
+        printf '<p><b>fail2ban at peak:</b> banned offenders accounted for %s%% of offender requests (%s of %s requests). Overall traffic share was not saved by the older script.</p>\n' \
             "${pct:-0}" "${banned:-0}" "${total:-0}"
         printf '<h3>At the peak</h3>\n'
-        print_analysis_tables "${PEAK_DIR}"
+        print_analysis_tables "${PEAK_DIR}" ""
     fi
     printf '</body></html>\n'
 }
